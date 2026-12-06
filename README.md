@@ -12,7 +12,7 @@ AvtoSoft DNS — это приложение для Windows, которое ра
 
 1. Скачайте `avtosoft-dns.exe` со страницы [релизов](https://github.com/Sharipsss/AvtoSoft_DNS_rust/releases/latest).
 2. Запустите приложение и подтвердите запрос Windows на предоставление прав администратора.
-3. Нажмите кнопку DNS. Дождитесь появления надписи **DNS ON**.
+3. Выберите **ENG** или **RUS** в правом верхнем углу. Нажмите кнопку DNS и дождитесь надписи **DNS ON** / **DNS ВКЛ**.
 4. Подключите головное устройство автомобиля к хот-споту, используя имя сети Wi-Fi и пароль, указанные в приложении.
 5. Перезагрузите головное устройство.
 6. Когда ADB включится, нажмите кнопку ещё раз или закройте окно, чтобы остановить DNS и восстановить сетевые настройки, изменённые приложением.
@@ -47,7 +47,7 @@ You need Windows 10 version 2004 or later, or Windows 11 (x64), an Internet conn
 
 1. Download `avtosoft-dns.exe` from [Releases](https://github.com/Sharipsss/AvtoSoft_DNS_rust/releases/latest).
 2. Launch it and accept the Windows administrator prompt.
-3. Click the DNS button. Wait for **DNS ON**.
+3. Choose **ENG** or **RUS** in the top-right corner. Click the DNS button and wait for **DNS ON** / **DNS ВКЛ**.
 4. Connect your vehicle's head unit to the hotspot using the Wi-Fi name and password displayed in the app.
 5. Reboot the head unit.
 6. When ADB is on, click the button again, or close the window, to stop DNS and restore the network settings changed by the app.

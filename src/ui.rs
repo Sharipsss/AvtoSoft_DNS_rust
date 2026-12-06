@@ -1,5 +1,6 @@
 use crate::{
     config::Config,
+    i18n::Language,
     logging::Logger,
     session::{Event, Task},
     theme,
@@ -12,6 +13,7 @@ use std::{
 use theme::{AMBER, INK, MUTED, SURFACE, TEXT};
 
 struct App {
+    language: Language,
     task: Option<Task>,
     running: bool,
     stopping: bool,
@@ -25,6 +27,7 @@ impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::install(&cc.egui_ctx);
         let mut app = Self {
+            language: Language::default(),
             task: None,
             running: false,
             stopping: false,
@@ -128,9 +131,8 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.poll_session();
+impl App {
+    fn show(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(INK))
             .show(ctx, |ui| {
@@ -157,12 +159,71 @@ impl eframe::App for App {
                     MUTED,
                 );
 
+                let selector = Rect::from_min_size(
+                    Pos2::new(area.right() - pad - 112.0, logo.top() + 1.0),
+                    Vec2::new(112.0, 40.0),
+                );
+                ui.painter().rect_filled(selector, 12.0, SURFACE);
+                for (index, language, caption, name) in [
+                    (0, Language::English, "ENG", "English"),
+                    (1, Language::Russian, "RUS", "Русский"),
+                ] {
+                    let rect = Rect::from_min_size(
+                        selector.min + Vec2::new(index as f32 * 56.0, 0.0),
+                        Vec2::new(56.0, 40.0),
+                    );
+                    let response =
+                        ui.interact(rect, ui.id().with(("language", index)), Sense::click());
+                    if response.clicked() {
+                        self.language = language;
+                    }
+                    let selected = self.language == language;
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::RadioButton,
+                            true,
+                            selected,
+                            name,
+                        )
+                    });
+                    if selected || response.hovered() {
+                        ui.painter().rect_filled(
+                            rect.shrink(3.0),
+                            9.0,
+                            if selected { AMBER } else { theme::STEEL },
+                        );
+                    }
+                    if response.has_focus() {
+                        ui.painter().rect_stroke(
+                            rect,
+                            12.0,
+                            Stroke::new(1.0, AMBER),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    ui.painter().text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        caption,
+                        theme::display(12.0),
+                        if selected { INK } else { MUTED },
+                    );
+                    response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(name);
+                }
+                let language = self.language;
+
                 // The control remains centered as the native window is resized.
                 let center = area.center() - Vec2::new(0.0, 32.0);
                 let diameter = (area.height() - 300.0).clamp(160.0, 240.0);
                 let button = Rect::from_center_size(center, Vec2::splat(diameter));
                 let running = self.running;
-                let label = if running { "DNS ON" } else { "DNS OFF" };
+                let label = if running {
+                    language.text("DNS ON", "DNS ВКЛ")
+                } else {
+                    language.text("DNS OFF", "DNS ВЫКЛ")
+                };
                 let enabled = self.instance.is_some() && !self.stopping;
                 let response = ui
                     .add_enabled_ui(enabled, |ui| {
@@ -175,11 +236,11 @@ impl eframe::App for App {
                 let response = response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(if self.task.is_some() && !running {
-                        "Cancel setup"
+                        language.text("Cancel setup", "Отменить настройку")
                     } else if running {
-                        "Turn DNS off"
+                        language.text("Turn DNS off", "Выключить DNS")
                     } else {
-                        "Turn DNS on"
+                        language.text("Turn DNS on", "Включить DNS")
                     });
                 let hovered = response.hovered() && enabled;
                 let pressed = response.is_pointer_button_down_on();
@@ -223,31 +284,50 @@ impl eframe::App for App {
                     diameter * 0.14,
                     if running { INK } else { AMBER },
                 );
+                let text_width = p
+                    .layout_no_wrap(label.into(), theme::display(30.0), foreground)
+                    .size()
+                    .x;
+                let font_size = 30.0 * ((diameter - 32.0) / text_width).min(1.0);
                 p.text(
                     center + Vec2::new(0.0, diameter * 0.19),
                     Align2::CENTER_CENTER,
                     label,
-                    theme::display(30.0),
+                    theme::display(font_size),
                     foreground,
                 );
-                p.text(
-                    Pos2::new(center.x, button.bottom() + 42.0),
-                    Align2::CENTER_CENTER,
-                    if self.task.is_some() && !self.running {
-                        &self.status
-                    } else if !enabled {
-                        "Another window is using DNS"
-                    } else if running {
-                        "Click to turn off"
-                    } else {
-                        "Click to turn on"
-                    },
+                let helper = if self.task.is_some() && !self.running {
+                    language.message(&self.status)
+                } else if !enabled {
+                    language
+                        .text(
+                            "Another window is using DNS",
+                            "DNS используется другим окном",
+                        )
+                        .into()
+                } else if running {
+                    language
+                        .text("Click to turn off", "Нажмите, чтобы выключить")
+                        .into()
+                } else {
+                    language
+                        .text("Click to turn on", "Нажмите, чтобы включить")
+                        .into()
+                };
+                let helper = p.layout(
+                    helper,
                     FontId::proportional(15.0),
+                    MUTED,
+                    area.width() - pad * 2.0,
+                );
+                p.galley(
+                    Pos2::new(center.x - helper.size().x / 2.0, button.bottom() + 30.0),
+                    helper,
                     MUTED,
                 );
                 if running {
                     let galley = ui.painter().layout(
-                        self.network_info.clone(),
+                        language.network_info(&self.network_info),
                         FontId::proportional(13.0),
                         MUTED,
                         area.width() - 56.0,
@@ -298,11 +378,18 @@ impl eframe::App for App {
         if let Some(error) = self.error.clone() {
             let modal = egui::Modal::new(egui::Id::new("dns-error")).show(ctx, |ui| {
                 ui.set_width((ctx.screen_rect().width() - 80.0).min(380.0));
-                ui.label(RichText::new("DNS could not start").font(theme::display(20.0)));
+                ui.label(
+                    RichText::new(self.language.text("DNS could not start", "Ошибка DNS"))
+                        .font(theme::display(20.0)),
+                );
                 ui.add_space(8.0);
-                ui.label(RichText::new(error).color(TEXT).size(15.0));
+                ui.label(
+                    RichText::new(self.language.message(&error))
+                        .color(TEXT)
+                        .size(15.0),
+                );
                 ui.add_space(16.0);
-                if ui.button("Got it").clicked() {
+                if ui.button(self.language.text("Got it", "Понятно")).clicked() {
                     self.error = None;
                 }
             });
@@ -310,6 +397,13 @@ impl eframe::App for App {
                 self.error = None;
             }
         }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.poll_session();
+        self.show(ctx);
         ctx.request_repaint_after(Duration::from_millis(250));
     }
 }
@@ -339,4 +433,88 @@ pub fn run() -> eframe::Result {
         },
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_selector_updates_rendered_text_without_changing_dns_state() {
+        for size in [Vec2::new(600.0, 600.0), Vec2::new(440.0, 460.0)] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut app = App {
+                language: Language::English,
+                task: None,
+                running: false,
+                stopping: false,
+                status: String::new(),
+                network_info: String::new(),
+                error: None,
+                instance: None,
+            };
+            let mut render = |events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| app.show(ctx),
+                )
+            };
+            let button_text = |output: &egui::FullOutput, expected: &str| {
+                output.shapes.iter().any(|shape| {
+                    if let egui::Shape::Text(text) = &shape.shape
+                        && text.galley.text() == expected
+                    {
+                        let bounds = Rect::from_min_size(text.pos, text.galley.size());
+                        let center = Pos2::new(size.x / 2.0, size.y / 2.0 - 32.0);
+                        let diameter = (size.y - 300.0).clamp(160.0, 240.0);
+                        assert!(
+                            Rect::from_center_size(center, Vec2::splat(diameter))
+                                .contains_rect(bounds)
+                        );
+                        return true;
+                    }
+                    false
+                })
+            };
+            assert!(button_text(&render(vec![]), "DNS OFF"));
+            let mut click = |x| {
+                let pos = Pos2::new(x, 49.0);
+                render(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+                render(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }])
+            };
+            assert!(button_text(&click(size.x - 56.0), "DNS ВЫКЛ"));
+            assert!(button_text(&click(size.x - 112.0), "DNS OFF"));
+            assert!(!app.running);
+            assert!(!app.stopping);
+            assert!(app.task.is_none());
+            app.language = Language::Russian;
+            app.running = true;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ctx| app.show(ctx),
+            );
+            assert!(button_text(&output, "DNS ВКЛ"));
+        }
+    }
 }
