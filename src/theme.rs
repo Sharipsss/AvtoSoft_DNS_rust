@@ -44,12 +44,12 @@ pub fn install(ctx: &egui::Context) {
     style.visuals.window_fill = SURFACE;
     style.visuals.override_text_color = Some(TEXT);
     style.visuals.selection.bg_fill = AMBER;
-    style.visuals.selection.stroke = Stroke::new(1.0, INK);
+    style.visuals.selection.stroke = Stroke::new(1.0_f32, INK);
     style.visuals.widgets.inactive.bg_fill = STEEL;
     style.visuals.widgets.hovered.bg_fill = BORDER;
-    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, AMBER);
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, AMBER);
     style.visuals.widgets.active.bg_fill = STEEL;
-    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0, AMBER);
+    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, AMBER);
     style.spacing.button_padding = Vec2::new(16.0, 10.0);
     style.spacing.item_spacing = Vec2::new(12.0, 12.0);
     style
@@ -62,7 +62,7 @@ pub fn install(ctx: &egui::Context) {
 }
 
 pub fn power_icon(p: &Painter, center: Pos2, radius: f32, color: Color32) {
-    let stroke = Stroke::new(3.8, color);
+    let stroke = Stroke::new(3.8_f32, color);
     let points: Vec<Pos2> = (0..=48)
         .map(|i| {
             let angle = (-55.0 + i as f32 * 290.0 / 48.0).to_radians();
@@ -98,6 +98,12 @@ pub fn telegram_icon(p: &Painter, center: Pos2, color: Color32) {
         color,
         Stroke::NONE,
     ));
-    p.line_segment([point(-6.0, 2.0), point(8.0, -6.0)], Stroke::new(1.8, INK));
-    p.line_segment([point(-5.0, 10.0), point(0.0, 6.0)], Stroke::new(1.2, INK));
+    p.line_segment(
+        [point(-6.0, 2.0), point(8.0, -6.0)],
+        Stroke::new(1.8_f32, INK),
+    );
+    p.line_segment(
+        [point(-5.0, 10.0), point(0.0, 6.0)],
+        Stroke::new(1.2_f32, INK),
+    );
 }

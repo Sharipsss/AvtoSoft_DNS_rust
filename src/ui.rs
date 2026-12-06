@@ -85,10 +85,7 @@ impl App {
     }
 
     fn poll_session(&mut self) {
-        loop {
-            let Some(task) = &self.task else {
-                break;
-            };
+        while let Some(task) = &self.task {
             let event = match task.events.try_recv() {
                 Ok(event) => event,
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -197,7 +194,7 @@ impl App {
                         ui.painter().rect_stroke(
                             rect,
                             12.0,
-                            Stroke::new(1.0, AMBER),
+                            Stroke::new(1.0_f32, AMBER),
                             egui::StrokeKind::Inside,
                         );
                     }
@@ -247,7 +244,7 @@ impl App {
                 let p = ui.painter();
                 let radius = diameter / 2.0 - if pressed { 3.0 } else { 0.0 };
                 let accent = if running { AMBER } else { theme::STEEL };
-                p.circle_stroke(center, radius + 8.0, Stroke::new(1.0, accent));
+                p.circle_stroke(center, radius + 8.0, Stroke::new(1.0_f32, accent));
                 let fill = if running {
                     if hovered { theme::AMBER_HOVER } else { AMBER }
                 } else if hovered {
@@ -260,7 +257,7 @@ impl App {
                     center,
                     radius,
                     Stroke::new(
-                        1.0,
+                        1.0_f32,
                         if running || hovered {
                             AMBER
                         } else {
@@ -269,7 +266,7 @@ impl App {
                     ),
                 );
                 if response.has_focus() {
-                    p.circle_stroke(center, radius + 13.0, Stroke::new(2.0, AMBER));
+                    p.circle_stroke(center, radius + 13.0, Stroke::new(2.0_f32, AMBER));
                 }
                 let foreground = if running {
                     INK
@@ -361,7 +358,7 @@ impl App {
                         ui.painter().rect_stroke(
                             contact,
                             14.0,
-                            Stroke::new(1.0, AMBER),
+                            Stroke::new(1.0_f32, AMBER),
                             egui::StrokeKind::Inside,
                         );
                     }
