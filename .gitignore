@@ -1,0 +1,11 @@
+/target
+/config.json
+*.log
+__pycache__/
+/AGENTS.md
+/TECHNICAL_ASSESSMENT.md
+/misc/
+/config.example.json
+/dns_reference.py
+/examples/
+/tests/

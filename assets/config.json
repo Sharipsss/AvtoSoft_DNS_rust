@@ -1,0 +1,20 @@
+{
+  "listen": "192.168.137.1",
+  "port": 53,
+  "upstream": "8.8.8.8",
+  "upstream_port": 53,
+  "timeout_seconds": 3.0,
+  "log_file": "dns_relay.log",
+  "records": {
+    "oneoss-ecu.geely.com": "78.140.252.109",
+    "oneos.geely.com": "78.140.252.109",
+    "oneos-uat.geely.com": "78.140.252.109",
+    "oneos-sit.geely-test.com": "78.140.252.109",
+    "oneos-ecu-sits.geely-test.com": "78.140.252.109",
+    "oneos-test.geely-test.com": "78.140.252.109",
+    "oneos-dev.geely-test.com": "78.140.252.109",
+    "api.xchanger.cn": "78.140.252.109",
+    "oneoss-ecu-mqtt.geely.com": "78.140.252.109",
+    "emqx-mqtt-test.geely-test.com": "78.140.252.109"
+  }
+}
