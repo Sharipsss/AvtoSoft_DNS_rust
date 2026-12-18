@@ -13,6 +13,7 @@ use std::{
 use theme::{AMBER, INK, MUTED, SURFACE, TEXT};
 
 struct App {
+    logger: Logger,
     language: Language,
     task: Option<Task>,
     running: bool,
@@ -24,16 +25,17 @@ struct App {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, logger: Logger, error: Option<String>) -> Self {
         theme::install(&cc.egui_ctx);
         let mut app = Self {
+            logger,
             language: Language::default(),
             task: None,
             running: false,
             stopping: false,
             status: String::new(),
             network_info: String::new(),
-            error: None,
+            error,
             instance: None,
         };
         let lock = OpenOptions::new()
@@ -54,11 +56,16 @@ impl App {
             },
             Err(e) => app.error = Some(format!("Cannot create application lock: {e}")),
         }
+        if let Some(error) = &app.error {
+            app.logger.write(error);
+        }
+        app.logger.write("Application window initialized");
         app
     }
 
     fn toggle(&mut self) {
         if let Some(task) = &self.task {
+            self.logger.write("DNS OFF requested by user");
             task.stop();
             self.stopping = true;
             self.running = false;
@@ -66,10 +73,10 @@ impl App {
             return;
         }
         self.error = None;
+        self.logger.write("DNS ON requested by user");
         let result = (|| {
             let config = Config::embedded()?;
-            let logger = Logger::for_config(&config)?;
-            Task::start(config, logger)
+            Task::start(config, self.logger.clone())
         })();
         match result {
             Ok(task) => {
@@ -79,6 +86,7 @@ impl App {
                 self.status = "Preparing hotspot...".into();
             }
             Err(e) => {
+                self.logger.write(&e);
                 self.error = Some(e);
             }
         }
@@ -94,6 +102,7 @@ impl App {
                     self.running = false;
                     self.stopping = false;
                     self.error = Some("The network worker stopped unexpectedly. Tap DNS again to recover its changes.".into());
+                    self.logger.write(self.error.as_deref().unwrap());
                     break;
                 }
             };
@@ -406,6 +415,15 @@ impl eframe::App for App {
 }
 
 pub fn run() -> eframe::Result {
+    let (logger, error) = match Config::embedded().and_then(|config| Logger::for_config(&config)) {
+        Ok(logger) => (logger, None),
+        Err(error) => {
+            eprintln!("{error}");
+            (Logger::disabled(), Some(error))
+        }
+    };
+    #[cfg(debug_assertions)]
+    crate::logging::install_panic_hook(logger.clone());
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([600.0, 600.0])
         .with_min_inner_size([440.0, 460.0]);
@@ -422,14 +440,20 @@ pub fn run() -> eframe::Result {
                 .collect(),
         });
     }
-    eframe::run_native(
+    let app_logger = logger.clone();
+    let result = eframe::run_native(
         "AvtoSoft DNS",
         eframe::NativeOptions {
             viewport,
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(App::new(cc)))),
-    )
+        Box::new(move |cc| Ok(Box::new(App::new(cc, app_logger, error)))),
+    );
+    match &result {
+        Ok(()) => logger.write("Application closed"),
+        Err(error) => logger.write(&format!("GUI failed: {error}")),
+    }
+    result
 }
 
 #[cfg(test)]
@@ -442,6 +466,7 @@ mod tests {
             let ctx = egui::Context::default();
             theme::install(&ctx);
             let mut app = App {
+                logger: Logger::disabled(),
                 language: Language::English,
                 task: None,
                 running: false,

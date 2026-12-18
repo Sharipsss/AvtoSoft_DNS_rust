@@ -31,7 +31,7 @@ impl Status {
             Event::Finished(Err(error)) => self.logger.write(error),
             Event::Finished(Ok(())) => self.logger.write("Network session finished"),
             // Ready contains the hotspot password; never write it to diagnostics.
-            Event::Ready(_) => (),
+            Event::Ready(_) => self.logger.write("DNS ready; hotspot credentials omitted"),
         }
         self.events.send(event)
     }

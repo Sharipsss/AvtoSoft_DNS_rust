@@ -1,4 +1,4 @@
-//! File-only diagnostics. Release builds contain no file sink or in-memory log queue.
+//! Debug diagnostics go to a file and console. Release builds contain no log sink.
 #[cfg(debug_assertions)]
 use std::{
     fs::{File, OpenOptions},
@@ -29,9 +29,27 @@ impl Logger {
                 .append(true)
                 .open(directory.join(path))
                 .map_err(|e| format!("Cannot open debug log: {e}"))?;
-            return Ok(Self {
+            let logger = Self {
                 file: Some(Arc::new(Mutex::new(file))),
-            });
+            };
+            logger.write(&format!(
+                "=== AvtoSoft DNS {} DEBUG; OS={}; arch={}; PID={} ===",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                std::process::id(),
+            ));
+            logger.write(&format!(
+                "Config: listen={}:{}; upstream={}:{}; timeout={}s; static_records={}",
+                config.listen,
+                config.port,
+                config.upstream,
+                config.upstream_port,
+                config.timeout_seconds,
+                config.records.len(),
+            ));
+            logger.write(&format!("Log file: {}", directory.join(path).display()));
+            return Ok(logger);
         }
         #[cfg(not(debug_assertions))]
         let _ = config;
@@ -43,13 +61,29 @@ impl Logger {
         if let Some(file) = &self.file
             && let Ok(mut file) = file.lock()
         {
-            let _ = writeln!(
-                file,
-                "[{}] {line}",
-                chrono::Local::now().format("%H:%M:%S%.3f")
+            let entry = format!(
+                "[{}] [{}] {line}",
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %:z"),
+                std::thread::current().name().unwrap_or("unnamed"),
             );
+            let _ = writeln!(file, "{entry}");
+            let _ = file.flush();
+            let _ = writeln!(std::io::stderr().lock(), "{entry}");
         }
         #[cfg(not(debug_assertions))]
         let _ = line;
     }
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn install_panic_hook(logger: Logger) {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        logger.write(&format!("PANIC: {info}"));
+        logger.write(&format!(
+            "Backtrace:\n{}",
+            std::backtrace::Backtrace::force_capture()
+        ));
+        previous(info);
+    }));
 }
