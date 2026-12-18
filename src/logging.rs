@@ -39,7 +39,7 @@ impl Logger {
                 std::env::consts::ARCH,
                 std::process::id(),
             ));
-            logger.write("Diagnostic revision: R3 - Internet profile and Wi-Fi adapter selection");
+            logger.write("Diagnostic revision: R4 - optional legacy Windows hotspot timeout API");
             logger.write(&format!(
                 "Config: listen={}:{}; upstream={}:{}; timeout={}s; static_records={}",
                 config.listen,

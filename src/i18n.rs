@@ -224,6 +224,10 @@ const MESSAGES: &[(&str, &str)] = &[
 
 const CONTEXTS: &[(&str, &str)] = &[
     (
+        "Read hotspot idle timeout",
+        "Не удалось прочитать настройку автоотключения точки доступа",
+    ),
+    (
         "Cannot select Mobile Hotspot connection",
         "Не удалось выбрать подключение и адаптер для точки доступа",
     ),

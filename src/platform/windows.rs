@@ -138,6 +138,15 @@ fn set_idle_timeout(enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn optional_idle_timeout(result: windows::core::Result<bool>) -> Result<Option<bool>, String> {
+    match result {
+        Ok(enabled) => Ok(Some(enabled)),
+        // This optional static interface was added in Windows 10 version 2004.
+        Err(error) if error.code() == windows::Win32::Foundation::E_NOINTERFACE => Ok(None),
+        Err(cause) => Err(error("Read hotspot idle timeout", cause)),
+    }
+}
+
 fn check_cancel(stop: &AtomicBool) -> Result<(), String> {
     if stop.load(Ordering::Relaxed) {
         Err("Setup cancelled".into())
@@ -389,8 +398,11 @@ impl NetworkBackend for Network {
         }
         // Snapshot before starting the hotspot: Windows can change this setting
         // as part of startup, so reading it afterward loses the original value.
-        self.state.idle_timeout =
-            Some(Manager::IsNoConnectionsTimeoutEnabled().map_err(|e| e.to_string())?);
+        events.diagnostic("Checking optional hotspot idle-timeout control...");
+        self.state.idle_timeout = optional_idle_timeout(Manager::IsNoConnectionsTimeoutEnabled())?;
+        if self.state.idle_timeout.is_none() {
+            events.diagnostic("Hotspot idle-timeout API unavailable (E_NOINTERFACE); using Windows default timeout without modifying it");
+        }
         self.save()?;
         if original_state == TetheringOperationalState::Off {
             check_cancel(stop)?;
@@ -408,7 +420,9 @@ impl NetworkBackend for Network {
         }
         check_cancel(stop)?;
         // Windows 10 2004+ can keep the hotspot alive even when no clients are connected.
-        set_idle_timeout(false)?;
+        if self.state.idle_timeout.is_some() {
+            set_idle_timeout(false)?;
+        }
         let _ = events.send(Event::Progress("Waiting for the hotspot adapter...".into()));
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut stable = StableAddress::default();
@@ -561,7 +575,22 @@ impl Drop for Network {
 
 #[cfg(test)]
 mod tests {
-    use super::Recovery;
+    use super::{Recovery, optional_idle_timeout};
+
+    #[test]
+    fn missing_optional_timeout_api_does_not_block_hotspot_but_other_errors_remain_fatal() {
+        use windows::{
+            Win32::Foundation::{E_ACCESSDENIED, E_NOINTERFACE},
+            core::Error,
+        };
+        assert_eq!(optional_idle_timeout(Ok(false)).unwrap(), Some(false));
+        assert_eq!(optional_idle_timeout(Ok(true)).unwrap(), Some(true));
+        assert_eq!(
+            optional_idle_timeout(Err(Error::from_hresult(E_NOINTERFACE))).unwrap(),
+            None
+        );
+        assert!(optional_idle_timeout(Err(Error::from_hresult(E_ACCESSDENIED))).is_err());
+    }
 
     #[test]
     fn legacy_recovery_keeps_explicit_false_timeout_and_omits_new_target_field() {
