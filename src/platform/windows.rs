@@ -1,5 +1,8 @@
 //! Windows-only OS boundary. DNS parsing and relay code remain safe Rust.
-use super::wifi;
+use super::{
+    diagnostics::{StableAddress, address_state},
+    wifi,
+};
 use crate::{
     config::Config,
     session::{Event, NetworkBackend, Status},
@@ -389,9 +392,30 @@ impl NetworkBackend for Network {
         set_idle_timeout(false)?;
         let _ = events.send(Event::Progress("Waiting for the hotspot adapter...".into()));
         let deadline = Instant::now() + Duration::from_secs(20);
+        let mut stable = StableAddress::default();
+        let mut last_state = String::new();
         loop {
             check_cancel(stop)?;
-            if UdpSocket::bind(SocketAddrV4::new(config.listen, 0)).is_ok() {
+            let addresses = address_state(config.listen)?;
+            let binding = UdpSocket::bind(SocketAddrV4::new(config.listen, 0)).map(|_| ());
+            let interface = addresses
+                .iter()
+                .find(|state| state.preferred)
+                .filter(|_| binding.is_ok())
+                .map(|state| state.interface);
+            let state = format!(
+                "Hotspot IP {}: {addresses:?}; bind={:?}",
+                config.listen,
+                binding.as_ref().map(|_| ()).map_err(|e| e.raw_os_error())
+            );
+            if state != last_state {
+                events.diagnostic(&state);
+                last_state = state;
+            }
+            if stable.observe(interface, Instant::now()) {
+                events.diagnostic(
+                    "Hotspot address has remained preferred and bindable for 2 seconds",
+                );
                 break;
             }
             if Instant::now() >= deadline {

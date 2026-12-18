@@ -1,7 +1,20 @@
 #[cfg(windows)]
+mod diagnostics;
+#[cfg(windows)]
 mod wifi;
 #[cfg(windows)]
 mod windows;
+
+pub(crate) fn log_network_state(
+    logger: &crate::logging::Logger,
+    config: &crate::config::Config,
+    stage: &str,
+) {
+    #[cfg(all(windows, debug_assertions))]
+    diagnostics::log_network_state(logger, config, stage);
+    #[cfg(not(all(windows, debug_assertions)))]
+    let _ = (logger, config, stage);
+}
 
 #[cfg(windows)]
 pub(crate) fn create() -> Result<Box<dyn crate::session::NetworkBackend>, String> {

@@ -24,6 +24,11 @@ pub(crate) struct Status {
 }
 
 impl Status {
+    #[cfg(windows)]
+    pub(crate) fn diagnostic(&self, message: &str) {
+        self.logger.write(message);
+    }
+
     pub(crate) fn send(&self, event: Event) -> Result<(), mpsc::SendError<Event>> {
         match &event {
             Event::Progress(message) => self.logger.write(message),
@@ -113,8 +118,15 @@ fn run(
             return Ok(());
         }
         let _ = events.send(Event::Progress("Starting DNS relay...".into()));
-        let relay = Relay::start(config.clone(), logs)?;
-        verify_dns(&config, relay.address.port(), stop)?;
+        crate::platform::log_network_state(&logs, &config, "Before relay bind");
+        let relay = Relay::start(config.clone(), logs.clone()).inspect_err(|_| {
+            crate::platform::log_network_state(&logs, &config, "Relay bind failed");
+        })?;
+        crate::platform::log_network_state(&logs, &config, "After relay bind");
+        verify_dns(&config, relay.address.port(), stop, &logs).inspect_err(|_| {
+            // Capture owners before dropping the relay or restoring the hotspot.
+            crate::platform::log_network_state(&logs, &config, "DNS readiness failed");
+        })?;
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
@@ -143,7 +155,12 @@ fn run(
     }
 }
 
-fn verify_dns(config: &Config, port: u16, stop: &AtomicBool) -> Result<(), String> {
+fn verify_dns(
+    config: &Config,
+    port: u16,
+    stop: &AtomicBool,
+    logger: &Logger,
+) -> Result<(), String> {
     let (name, ip) = config
         .records
         .first_key_value()
@@ -163,16 +180,31 @@ fn verify_dns(config: &Config, port: u16, stop: &AtomicBool) -> Result<(), Strin
     client
         .set_read_timeout(Some(Duration::from_millis(250)))
         .map_err(|e| e.to_string())?;
+    logger.write(&format!(
+        "DNS readiness probe: source={:?}; destination={}:{}; query={name}; expected={ip}",
+        client.local_addr(),
+        config.listen,
+        port
+    ));
     let mut reply = [0; 1024];
-    for _ in 0..8 {
+    for attempt in 1..=8 {
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
         client.send(&request).map_err(|e| e.to_string())?;
-        if let Ok(n) = client.recv(&mut reply)
-            && reply[..n] == expected
-        {
-            return Ok(());
+        match client.recv(&mut reply) {
+            Ok(n) if reply[..n] == expected => {
+                logger.write("DNS readiness probe passed");
+                return Ok(());
+            }
+            Ok(n) => logger.write(&format!(
+                "DNS readiness attempt {attempt}: unexpected reply, {n} bytes, header={:02x?}",
+                &reply[..n.min(12)]
+            )),
+            Err(error) => logger.write(&format!(
+                "DNS readiness attempt {attempt}: {error}; OS error={:?}",
+                error.raw_os_error()
+            )),
         }
     }
     Err("Windows did not route the DNS readiness query to AvtoSoft. Another DNS service may own port 53; setup was rolled back.".into())
