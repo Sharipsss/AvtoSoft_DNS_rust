@@ -144,6 +144,10 @@ pub(super) fn plan() -> Result<Vec<Change>, String> {
     }
 }
 
+pub(super) fn interface_ids() -> Result<Vec<GUID>, String> {
+    Wifi::open()?.interfaces()
+}
+
 pub(super) fn set(change: &Change, enabled: bool) -> Result<(), String> {
     let wifi = Wifi::open()?;
     let interface = GUID::try_from(change.interface.as_str()).map_err(|e| e.to_string())?;

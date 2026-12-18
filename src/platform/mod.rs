@@ -1,5 +1,9 @@
 #[cfg(windows)]
+mod connections;
+#[cfg(windows)]
 mod diagnostics;
+#[cfg(windows)]
+mod selection;
 #[cfg(windows)]
 mod wifi;
 #[cfg(windows)]

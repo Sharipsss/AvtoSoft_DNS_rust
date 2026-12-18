@@ -223,6 +223,10 @@ const MESSAGES: &[(&str, &str)] = &[
 ];
 
 const CONTEXTS: &[(&str, &str)] = &[
+    (
+        "Cannot select Mobile Hotspot connection",
+        "Не удалось выбрать подключение и адаптер для точки доступа",
+    ),
     ("Network cleanup", "Восстановление сети"),
     (
         "Cannot check application lock",

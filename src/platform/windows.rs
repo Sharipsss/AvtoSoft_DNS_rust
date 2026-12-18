@@ -1,5 +1,6 @@
 //! Windows-only OS boundary. DNS parsing and relay code remain safe Rust.
 use super::{
+    connections,
     diagnostics::{StableAddress, address_state},
     wifi,
 };
@@ -21,8 +22,8 @@ use windows::{
     Networking::{
         Connectivity::{ConnectionProfile, NetworkInformation},
         NetworkOperators::{
-            NetworkOperatorTetheringManager as Manager, TetheringCapability,
-            TetheringOperationStatus, TetheringOperationalState,
+            NetworkOperatorTetheringManager as Manager, TetheringOperationStatus,
+            TetheringOperationalState,
         },
     },
     Win32::{
@@ -49,12 +50,31 @@ const GROUP: &str = "AvtoSoft.DNS.Managed.v1";
 struct Recovery {
     version: u8,
     profile: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_adapter: Option<String>,
     hotspot: bool,
     idle_timeout: Option<bool>,
     radios: Vec<wifi::Change>,
     firewall: bool,
 }
 impl Recovery {
+    fn normalize(&mut self) -> Result<(), String> {
+        if self.version == 1 {
+            // In v1 false meant there was no recorded timeout change.
+            if self.idle_timeout == Some(false) {
+                self.idle_timeout = None;
+            }
+            self.version = 2;
+        }
+        if !matches!(self.version, 2 | 3)
+            || (self.version == 2 && self.target_adapter.is_some())
+            || (self.version == 3 && self.target_adapter.is_none())
+        {
+            return Err("Unsupported network recovery state version".into());
+        }
+        Ok(())
+    }
+
     fn pending(&self) -> bool {
         self.hotspot || self.idle_timeout.is_some() || !self.radios.is_empty() || self.firewall
     }
@@ -72,7 +92,7 @@ fn error(context: &str, error: impl std::fmt::Display) -> String {
     format!("{context}: {error}")
 }
 
-fn wait<T: RuntimeType>(operation: IAsyncOperation<T>) -> Result<T, String> {
+pub(super) fn wait<T: RuntimeType>(operation: IAsyncOperation<T>) -> Result<T, String> {
     let deadline = Instant::now() + Duration::from_secs(30);
     while operation
         .Status()
@@ -126,7 +146,7 @@ fn check_cancel(stop: &AtomicBool) -> Result<(), String> {
     }
 }
 
-fn profile_key(profile: &ConnectionProfile) -> Result<String, String> {
+pub(super) fn profile_key(profile: &ConnectionProfile) -> Result<String, String> {
     Ok(format!(
         "{:?}",
         profile
@@ -220,24 +240,28 @@ impl Network {
             Ok(bytes) => {
                 self.state = serde_json::from_slice(&bytes)
                     .map_err(|e| error("Read network recovery state", e))?;
-                if self.state.version == 1 {
-                    // In v1 false meant there was no recorded timeout change.
-                    if self.state.idle_timeout == Some(false) {
-                        self.state.idle_timeout = None;
-                    }
-                    self.state.version = 2;
-                }
-                if self.state.version != 2 {
-                    return Err("Unsupported network recovery state version".into());
-                }
+                self.state.normalize()?;
                 self.journal_owned = true;
                 let _ = events.send(Event::Progress(
                     "Recovering previous network session...".into(),
                 ));
                 if self.state.hotspot {
+                    let profile = profile_for(&self.state.profile)?;
+                    let target = if let Some(key) = &self.state.target_adapter {
+                        Some(connections::wifi_targets(events)?.into_iter().find(|adapter| {
+                            adapter.NetworkAdapterId().is_ok_and(|id| format!("{id:?}") == *key)
+                        }).ok_or("Cannot restore the previous hotspot: its network adapter is unavailable. Reconnect it and tap DNS again.")?)
+                    } else {
+                        None
+                    };
                     self.manager = Some(
-                        Manager::CreateFromConnectionProfile(&profile_for(&self.state.profile)?)
-                            .map_err(|e| e.to_string())?,
+                        match target {
+                            Some(adapter) => Manager::CreateFromConnectionProfileWithTargetAdapter(
+                                &profile, &adapter,
+                            ),
+                            None => Manager::CreateFromConnectionProfile(&profile),
+                        }
+                        .map_err(|e| e.to_string())?,
                     );
                 }
                 self.restore()?;
@@ -327,29 +351,24 @@ impl NetworkBackend for Network {
         self.enable_wifi(events, stop)?;
         check_cancel(stop)?;
         let _ = events.send(Event::Progress("Finding the Internet connection...".into()));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let profile = loop {
-            if let Ok(profile) = NetworkInformation::GetInternetConnectionProfile() {
-                break profile;
-            }
-            check_cancel(stop)?;
-            if Instant::now() >= deadline {
-                return Err("No Internet connection is available to share".into());
-            }
-            thread::sleep(Duration::from_millis(250));
+        let selected = connections::select_connection(events, stop)?;
+        self.state.profile = profile_key(&selected.profile)?;
+        self.state.target_adapter = selected
+            .target
+            .as_ref()
+            .map(|adapter| {
+                adapter
+                    .NetworkAdapterId()
+                    .map(|id| format!("{id:?}"))
+                    .map_err(|e| e.to_string())
+            })
+            .transpose()?;
+        self.state.version = if self.state.target_adapter.is_some() {
+            3
+        } else {
+            2
         };
-        let capability = Manager::GetTetheringCapabilityFromConnectionProfile(&profile)
-            .map_err(|e| error("Check Mobile Hotspot support", e))?;
-        if capability != TetheringCapability::Enabled {
-            return Err(format!(
-                "Windows cannot start Mobile Hotspot on this connection ({capability:?}). The Wi-Fi adapter or system policy does not support sharing."
-            ));
-        }
-        self.state.profile = profile_key(&profile)?;
-        self.manager = Some(
-            Manager::CreateFromConnectionProfile(&profile)
-                .map_err(|e| error("Open Windows Mobile Hotspot", e))?,
-        );
+        self.manager = Some(selected.manager);
         let manager = self.manager.as_ref().unwrap().clone();
         let deadline = Instant::now() + Duration::from_secs(15);
         let original_state = loop {
@@ -537,5 +556,52 @@ impl Drop for Network {
     fn drop(&mut self) {
         self.manager.take();
         unsafe { RoUninitialize() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Recovery;
+
+    #[test]
+    fn legacy_recovery_keeps_explicit_false_timeout_and_omits_new_target_field() {
+        for version in [1, 2] {
+            let json = format!(
+                r#"{{"version":{version},"profile":"upstream","hotspot":true,"idle_timeout":false,"radios":[],"firewall":true}}"#
+            );
+            let mut state: Recovery = serde_json::from_str(&json).unwrap();
+            state.normalize().unwrap();
+            assert_eq!(state.version, 2);
+            assert_eq!(
+                state.idle_timeout,
+                if version == 1 { None } else { Some(false) }
+            );
+            assert!(state.target_adapter.is_none());
+            assert!(
+                !serde_json::to_string(&state)
+                    .unwrap()
+                    .contains("target_adapter")
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_target_survives_recovery_serialization_and_is_required_by_version_three() {
+        let original = Recovery {
+            version: 3,
+            profile: "upstream-guid".into(),
+            target_adapter: Some("wifi-guid".into()),
+            hotspot: true,
+            idle_timeout: Some(true),
+            ..Default::default()
+        };
+        let mut restored: Recovery =
+            serde_json::from_slice(&serde_json::to_vec(&original).unwrap()).unwrap();
+        restored.normalize().unwrap();
+        assert_eq!(restored.profile, "upstream-guid");
+        assert_eq!(restored.target_adapter.as_deref(), Some("wifi-guid"));
+        assert!(restored.hotspot);
+        restored.target_adapter = None;
+        assert!(restored.normalize().is_err());
     }
 }
