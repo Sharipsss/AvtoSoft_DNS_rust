@@ -8,7 +8,7 @@ AvtoSoft DNS — это приложение для Windows, которое ра
 
 ## Как пользоваться
 
-Вам понадобятся Windows 10 версии 2004 или новее либо Windows 11 (x64), подключение к интернету и Wi-Fi-адаптер с поддержкой мобильного хот-спота.
+Вам понадобятся Windows 10 версии 1607 или новее либо Windows 11 (x64), подключение к интернету и Wi-Fi-адаптер с поддержкой мобильного хот-спота.
 
 1. Скачайте `avtosoft-dns.exe` со страницы [релизов](https://github.com/Sharipsss/AvtoSoft_DNS_rust/releases/latest).
 2. Запустите приложение и подтвердите запрос Windows на предоставление прав администратора.
@@ -17,7 +17,7 @@ AvtoSoft DNS — это приложение для Windows, которое ра
 5. Перезагрузите головное устройство.
 6. Когда ADB включится, нажмите кнопку ещё раз или закройте окно, чтобы остановить DNS и восстановить сетевые настройки, изменённые приложением.
 
-Отдельный файл конфигурации и ручная настройка хот-спота, DNS или брандмауэра не требуются.
+Отдельный файл конфигурации и ручная настройка хот-спота, DNS или брандмауэра не требуются. Приложение проверяет привязку общего доступа к интернету к адаптеру хот-спота и при необходимости исправляет её с сохранением исходных настроек для восстановления.
 
 ## Как собрать
 
@@ -43,7 +43,7 @@ It redirects selected Geely and Xchanger hostnames to a configured IPv4 address 
 
 ## How to use
 
-You need Windows 10 version 2004 or later, or Windows 11 (x64), an Internet connection, and a Wi-Fi adapter that supports Mobile Hotspot.
+You need Windows 10 version 1607 or later, or Windows 11 (x64), an Internet connection, and a Wi-Fi adapter that supports Mobile Hotspot.
 
 1. Download `avtosoft-dns.exe` from [Releases](https://github.com/Sharipsss/AvtoSoft_DNS_rust/releases/latest).
 2. Launch it and accept the Windows administrator prompt.
@@ -52,7 +52,7 @@ You need Windows 10 version 2004 or later, or Windows 11 (x64), an Internet conn
 5. Reboot the head unit.
 6. When ADB is on, click the button again, or close the window, to stop DNS and restore the network settings changed by the app.
 
-No separate configuration file or manual hotspot, DNS, or firewall setup is needed.
+No separate configuration file or manual hotspot, DNS, or firewall setup is needed. The app checks that Internet Connection Sharing uses the hotspot adapter and repairs its binding when necessary, saving the original settings for restoration.
 
 ## How to build
 

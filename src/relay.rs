@@ -46,13 +46,24 @@ impl Relay {
             let mut buffer = [0u8; 65535];
             // A bounded worker set prevents clients from exhausting threads or memory.
             let mut workers: Vec<JoinHandle<()>> = Vec::new();
+            let mut last_report = Instant::now();
+            let mut received = 0u64;
+            let mut client_queries = 0u64;
+            let mut static_answers = 0u64;
             while !cancel.load(Ordering::Relaxed) {
+                if cfg!(debug_assertions) && last_report.elapsed() >= Duration::from_secs(15) {
+                    log(&logger, format!("DNS traffic totals: received={received}; other_device_queries={client_queries}; static_answers={static_answers}"));
+                    last_report = Instant::now();
+                }
                 workers.retain_mut(|worker| !worker.is_finished());
                 let (len, client) = match socket.recv_from(&mut buffer) {
                     Ok(value) => value,
                     Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::ConnectionReset) => continue,
                     Err(e) => { log(&logger, format!("Receive error: {e}")); continue; }
                 };
+                let started = Instant::now();
+                received += 1;
+                if client.ip() != address.ip() { client_queries += 1; }
                 let packet = &buffer[..len];
                 let Some(q) = dns::parse_question(packet) else { log(&logger, format!("{client}: malformed packet dropped ({len} bytes)")); continue; };
                 let target = config.records.get(&q.name).copied();
@@ -60,8 +71,13 @@ impl Relay {
                 if q.kind == 255 || target.is_some() {
                     let ip = if q.kind == 1 { target } else { None };
                     let action = if q.kind == 255 { "REFUSED".into() } else if let Some(ip) = ip { format!("ANSWERING {ip}") } else { "NODATA".into() };
-                    log(&logger, format!("{prefix} -> {action}"));
-                    if let Err(e) = socket.send_to(&dns::response(packet, &q, ip), client) { log(&logger, format!("{prefix}: send error: {e}")); }
+                    match socket.send_to(&dns::response(packet, &q, ip), client) {
+                        Ok(n) => {
+                            static_answers += 1;
+                            log(&logger, format!("{prefix} -> {action}; sent={n} bytes; processing_us={}", started.elapsed().as_micros()));
+                        }
+                        Err(e) => log(&logger, format!("{prefix}: send error: {e}")),
+                    }
                     continue;
                 }
                 if workers.len() >= 32 { log(&logger, format!("{prefix}: busy, dropped")); continue; }
@@ -114,5 +130,56 @@ impl Drop for Relay {
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn static_answers_do_not_wait_for_an_unresponsive_upstream() {
+        let upstream = UdpSocket::bind("127.0.0.1:0").unwrap();
+        upstream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut config = Config::embedded().unwrap();
+        config.listen = Ipv4Addr::LOCALHOST;
+        config.port = 0;
+        config.upstream = Ipv4Addr::LOCALHOST;
+        config.upstream_port = upstream.local_addr().unwrap().port();
+        config.timeout_seconds = 3.0;
+        let relay = Relay::start(config, Logger::disabled()).unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client.connect(relay.address).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        // nslookup's preliminary reverse-name query is forwarded, but receives no answer.
+        let reverse = b"\x00\x01\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x011\x03137\x03168\x03192\x07in-addr\x04arpa\x00\x00\x0c\x00\x01";
+        client.send(reverse).unwrap();
+        let mut buffer = [0u8; 512];
+        upstream
+            .recv(&mut buffer)
+            .expect("reverse query did not reach upstream");
+        let mut request = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x0aoneoss-ecu\x05geely\x03com\x00\x00\x01\x00\x01".to_vec();
+        let mut maximum = Duration::ZERO;
+        for id in 0u16..50 {
+            request[..2].copy_from_slice(&id.to_be_bytes());
+            let started = Instant::now();
+            client.send(&request).unwrap();
+            let n = client
+                .recv(&mut buffer)
+                .expect("static answer waited for upstream timeout");
+            maximum = maximum.max(started.elapsed());
+            assert_eq!(&buffer[..2], &request[..2]);
+            assert_eq!(&buffer[n - 4..n], &[78, 140, 252, 109]);
+        }
+        eprintln!(
+            "50 static DNS requests while PTR upstream is unresponsive: max round-trip {maximum:?}"
+        );
+        assert!(maximum < Duration::from_secs(1));
+        drop(relay);
     }
 }

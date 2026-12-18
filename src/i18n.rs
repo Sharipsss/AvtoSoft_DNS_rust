@@ -65,6 +65,22 @@ impl Language {
 }
 
 const MESSAGES: &[(&str, &str)] = &[
+    (
+        "Configuring Internet sharing...",
+        "Настройка общего доступа к интернету…",
+    ),
+    (
+        "Windows did not apply the requested Internet sharing bindings",
+        "Windows не применила привязку общего доступа к нужному адаптеру.",
+    ),
+    (
+        "Windows did not expose the active Wi-Fi Direct hotspot adapter",
+        "Windows не предоставила активный виртуальный Wi-Fi-адаптер точки доступа.",
+    ),
+    (
+        "Cannot identify the hotspot adapter safely: multiple virtual Wi-Fi interfaces are active",
+        "Не удалось однозначно определить адаптер точки доступа: активны несколько виртуальных Wi-Fi-интерфейсов.",
+    ),
     ("Preparing hotspot...", "Подготовка точки доступа…"),
     (
         "Stopping DNS and restoring network...",
@@ -223,6 +239,18 @@ const MESSAGES: &[(&str, &str)] = &[
 ];
 
 const CONTEXTS: &[(&str, &str)] = &[
+    (
+        "Inspect Internet sharing",
+        "Не удалось проверить общий доступ к интернету",
+    ),
+    (
+        "Back up Internet sharing",
+        "Не удалось сохранить исходные настройки общего доступа",
+    ),
+    (
+        "Restore Internet sharing",
+        "Не удалось восстановить настройки общего доступа",
+    ),
     (
         "Read hotspot idle timeout",
         "Не удалось прочитать настройку автоотключения точки доступа",

@@ -1,8 +1,8 @@
 //! Windows-only OS boundary. DNS parsing and relay code remain safe Rust.
 use super::{
-    connections,
+    adapters, connections,
     diagnostics::{StableAddress, address_state},
-    wifi,
+    sharing, wifi,
 };
 use crate::{
     config::Config,
@@ -52,6 +52,8 @@ struct Recovery {
     profile: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target_adapter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sharing: Option<sharing::Journal>,
     hotspot: bool,
     idle_timeout: Option<bool>,
     radios: Vec<wifi::Change>,
@@ -66,17 +68,25 @@ impl Recovery {
             }
             self.version = 2;
         }
-        if !matches!(self.version, 2 | 3)
+        if !matches!(self.version, 2..=4)
             || (self.version == 2 && self.target_adapter.is_some())
             || (self.version == 3 && self.target_adapter.is_none())
+            || (self.version == 4) != self.sharing.is_some()
         {
             return Err("Unsupported network recovery state version".into());
+        }
+        if let Some(sharing) = &self.sharing {
+            sharing.validate()?;
         }
         Ok(())
     }
 
     fn pending(&self) -> bool {
-        self.hotspot || self.idle_timeout.is_some() || !self.radios.is_empty() || self.firewall
+        self.hotspot
+            || self.idle_timeout.is_some()
+            || !self.radios.is_empty()
+            || self.firewall
+            || self.sharing.is_some()
     }
 }
 
@@ -177,6 +187,55 @@ fn profile_for(key: &str) -> Result<ConnectionProfile, String> {
 }
 
 impl Network {
+    fn configure_sharing(
+        &mut self,
+        baseline: &Result<sharing::Baseline, String>,
+        private: &str,
+        force: bool,
+        events: &Status,
+    ) -> Result<(), String> {
+        if self.state.sharing.is_some() {
+            return Ok(());
+        }
+        let manager = sharing::Sharing::open().map_err(|e| error("Inspect Internet sharing", e))?;
+        let current = manager
+            .bindings()
+            .map_err(|e| error("Inspect Internet sharing", e))?;
+        if !force && current.iter().all(|binding| binding.role.is_none()) {
+            // Modern Windows can manage hotspot NAT without legacy ICS bindings.
+            // Give WinRT time to configure the address before attempting a repair.
+            return Ok(());
+        }
+        if sharing::plan(&current, &current, &self.state.profile, private, force)?.is_empty() {
+            return Ok(());
+        }
+        let baseline = baseline
+            .as_ref()
+            .map_err(|e| error("Back up Internet sharing", e))?;
+        let journal = manager.journal(baseline, &self.state.profile, private, force)?;
+        if let Some(journal) = journal {
+            let _ = events.send(Event::Progress("Configuring Internet sharing...".into()));
+            events.diagnostic(&format!(
+                "Repairing sharing: upstream={} private={private}",
+                self.state.profile
+            ));
+            self.state.sharing = Some(journal);
+            self.state.version = 4;
+            // No EnableSharing/DisableSharing call can happen before durable backup.
+            self.save()?;
+            self.state.sharing.as_ref().unwrap().apply(|id, role| {
+                events.diagnostic(&format!("ICS {id} -> {role:?}"));
+                manager.set_role(id, role)
+            })?;
+            let verified = manager.bindings()?;
+            if !sharing::plan(&verified, &verified, &self.state.profile, private, false)?.is_empty()
+            {
+                return Err("Windows did not apply the requested Internet sharing bindings".into());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn new() -> Result<Self, String> {
         // The production binary requests elevation at launch. A developer preview cannot mutate the network.
         if !unsafe { IsUserAnAdmin() }.as_bool() {
@@ -396,6 +455,17 @@ impl NetworkBackend for Network {
         if original_state == TetheringOperationalState::Unknown {
             return Err("Windows cannot determine the Mobile Hotspot state".into());
         }
+        let before_adapters = adapters::list()?;
+        let previous_up: Vec<_> = before_adapters
+            .iter()
+            .filter(|adapter| adapter.up)
+            .map(|adapter| adapter.id.clone())
+            .collect();
+        let baseline =
+            sharing::Sharing::open().and_then(|sharing| sharing.baseline(&before_adapters));
+        if let Err(error) = &baseline {
+            events.diagnostic(&format!("ICS backup unavailable: {error}"));
+        }
         // Snapshot before starting the hotspot: Windows can change this setting
         // as part of startup, so reading it afterward loses the original value.
         events.diagnostic("Checking optional hotspot idle-timeout control...");
@@ -423,8 +493,71 @@ impl NetworkBackend for Network {
         if self.state.idle_timeout.is_some() {
             set_idle_timeout(false)?;
         }
+        let adapter_deadline = Instant::now() + Duration::from_secs(15);
+        let private = loop {
+            check_cancel(stop)?;
+            let current = adapters::list()?;
+            let private_ids = sharing::Sharing::open()
+                .and_then(|sharing| sharing.bindings())
+                .map(|bindings| {
+                    bindings
+                        .into_iter()
+                        .filter(|binding| binding.role == Some(sharing::Role::Private))
+                        .map(|binding| binding.id)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let selection =
+                adapters::hotspot(&current, &previous_up, &private_ids, self.state.hotspot);
+            if let Ok(Some(adapter)) = &selection {
+                break adapter.clone();
+            }
+            // WinRT can briefly activate several ports before ICS reports its private port.
+            // A newly active virtual WLAN port with the configured IP is also unambiguous.
+            let addressed: Vec<_> = current
+                .iter()
+                .filter(|adapter| {
+                    adapter.up
+                        && adapter.virtual_wifi
+                        && (!self.state.hotspot || !previous_up.contains(&adapter.id))
+                        && address_state(config.listen).is_ok_and(|states| {
+                            states.iter().any(|state| state.interface == adapter.index)
+                        })
+                })
+                .collect();
+            if addressed.len() == 1 {
+                break addressed[0].clone();
+            }
+            if Instant::now() >= adapter_deadline {
+                events.diagnostic(&format!("Virtual adapter candidates: {:?}; previous_up={previous_up:?}; shared_private={private_ids:?}", current.iter().filter(|a| a.virtual_wifi).collect::<Vec<_>>()));
+                selection?;
+                return Err(
+                    "Windows did not expose the active Wi-Fi Direct hotspot adapter".into(),
+                );
+            }
+            thread::sleep(Duration::from_millis(200));
+        };
+        events.diagnostic(&format!(
+            "Hotspot interface: GUID={} index={} name={:?}",
+            private.id, private.index, private.alias
+        ));
+        // A correct existing address can work on systems where legacy COM inspection
+        // is unavailable. Incorrect/missing bindings require a successful backup.
+        if let Err(error) = self.configure_sharing(&baseline, &private.id, false, events) {
+            let has_address = address_state(config.listen)?
+                .iter()
+                .any(|state| state.interface == private.index);
+            if self.state.sharing.is_some() || !has_address {
+                return Err(error);
+            }
+            events.diagnostic(&format!(
+                "ICS inspection skipped for an already-addressed hotspot: {error}"
+            ));
+        }
         let _ = events.send(Event::Progress("Waiting for the hotspot adapter...".into()));
         let deadline = Instant::now() + Duration::from_secs(20);
+        let repair_after = Instant::now() + Duration::from_secs(5);
+        let mut retried_binding = false;
         let mut stable = StableAddress::default();
         let mut last_state = String::new();
         loop {
@@ -433,7 +566,7 @@ impl NetworkBackend for Network {
             let binding = UdpSocket::bind(SocketAddrV4::new(config.listen, 0)).map(|_| ());
             let interface = addresses
                 .iter()
-                .find(|state| state.preferred)
+                .find(|state| state.preferred && state.interface == private.index)
                 .filter(|_| binding.is_ok())
                 .map(|state| state.interface);
             let state = format!(
@@ -450,6 +583,18 @@ impl NetworkBackend for Network {
                     "Hotspot address has remained preferred and bindable for 2 seconds",
                 );
                 break;
+            }
+            if !retried_binding
+                && self.state.sharing.is_none()
+                && Instant::now() >= repair_after
+                && !addresses
+                    .iter()
+                    .any(|state| state.interface == private.index)
+            {
+                self.configure_sharing(&baseline, &private.id, true, events)?;
+                retried_binding = true;
+                stable = StableAddress::default();
+                let _ = events.send(Event::Progress("Waiting for the hotspot adapter...".into()));
             }
             if Instant::now() >= deadline {
                 return Err(format!(
@@ -511,7 +656,27 @@ impl NetworkBackend for Network {
                 Err(e) => errors.push(error("Remove DNS firewall rule", e)),
             }
         }
-        if self.state.hotspot {
+        if let Some(journal) = &self.state.sharing {
+            match sharing::Sharing::open().and_then(|sharing| sharing.restore(journal)) {
+                Ok(()) => {
+                    let journal = self.state.sharing.take();
+                    self.state.version = if self.state.target_adapter.is_some() {
+                        3
+                    } else {
+                        2
+                    };
+                    // Clear durable ownership before changing hotspot/radio state.
+                    if let Err(error) = self.save() {
+                        self.state.sharing = journal;
+                        self.state.version = 4;
+                        errors.push(error);
+                    }
+                }
+                Err(error) => errors.push(format!("Restore Internet sharing: {error}")),
+            }
+        }
+        // Keep the virtual port present while a failed ICS/IPv4 rollback is pending.
+        if self.state.hotspot && self.state.sharing.is_none() {
             let result = (|| {
                 let manager = self.manager.as_ref().ok_or("Hotspot manager unavailable")?;
                 if manager
@@ -578,6 +743,96 @@ mod tests {
     use super::{Recovery, optional_idle_timeout};
 
     #[test]
+    #[ignore = "requires administrator and Wi-Fi hardware; starts, rebinds and restores the real hotspot"]
+    fn native_sharing_roundtrip() {
+        use super::*;
+        let result = (|| -> Result<(), String> {
+            let mut network = Network::new()?;
+            let mut config = Config::embedded()?;
+            config.log_file = Some("native-sharing-roundtrip.log".into());
+            let logger = crate::logging::Logger::for_config(&config)?;
+            let (events, _receiver) = crate::session::status_channel(logger.clone());
+            network
+                .recover(&events)
+                .map_err(|e| format!("Live recovery: {e}"))?;
+            let sharing = sharing::Sharing::open().map_err(|e| format!("Live ICS open: {e}"))?;
+            let baseline = sharing
+                .baseline(&adapters::list()?)
+                .map_err(|e| format!("Live ICS baseline: {e}"))?;
+            let original = serde_json::to_value(&baseline.bindings).map_err(|e| e.to_string())?;
+            // Cleanup runs even if a native call or assertion fails partway through.
+            let exercise = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || -> Result<(), String> {
+                    let stop = AtomicBool::new(false);
+                    network.prepare(&config, &events, &stop)?;
+                    let address = address_state(config.listen)?
+                        .into_iter()
+                        .find(|a| a.preferred)
+                        .ok_or("Hotspot address missing after preparation")?;
+                    let private = adapters::list()?
+                        .into_iter()
+                        .find(|a| a.index == address.interface)
+                        .ok_or("Hotspot interface missing")?;
+                    if sharing
+                        .bindings()?
+                        .iter()
+                        .any(|binding| binding.id == private.id)
+                    {
+                        network.configure_sharing(&Ok(baseline), &private.id, true, &events)?;
+                    } else {
+                        events.diagnostic("This Windows version does not expose the hotspot port to legacy ICS; checking normal WinRT lifecycle only");
+                    }
+                    let deadline = Instant::now() + Duration::from_secs(20);
+                    loop {
+                        if address_state(config.listen)?
+                            .iter()
+                            .any(|a| a.preferred && a.interface == private.index)
+                            && UdpSocket::bind(SocketAddrV4::new(config.listen, 0)).is_ok()
+                        {
+                            break;
+                        }
+                        if Instant::now() >= deadline {
+                            return Err("Hotspot address did not recover after ICS rebind".into());
+                        }
+                        thread::sleep(Duration::from_millis(200));
+                    }
+                    let relay = crate::relay::Relay::start(config.clone(), logger.clone())?;
+                    let socket = UdpSocket::bind(SocketAddrV4::new(config.listen, 0))
+                        .map_err(|e| e.to_string())?;
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .map_err(|e| e.to_string())?;
+                    let query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03api\x08xchanger\x02cn\x00\x00\x01\x00\x01";
+                    socket
+                        .send_to(query, relay.address)
+                        .map_err(|e| e.to_string())?;
+                    let mut response = [0u8; 512];
+                    let n = socket.recv(&mut response).map_err(|e| e.to_string())?;
+                    if n < 4 || response[n - 4..n] != [78, 140, 252, 109] {
+                        return Err("Wrong DNS answer after ICS repair".into());
+                    }
+                    drop(relay);
+                    Ok(())
+                },
+            ));
+            let cleanup = network.restore();
+            logger.flush();
+            cleanup?;
+            exercise.map_err(|_| "Native sharing check panicked".to_owned())??;
+            let after = serde_json::to_value(sharing.bindings()?).map_err(|e| e.to_string())?;
+            if original != after {
+                return Err("Sharing bindings did not return to the original baseline".into());
+            }
+            Ok(())
+        })();
+        let output = std::env::current_exe()
+            .unwrap()
+            .with_extension("sharing-result.json");
+        fs::write(output, serde_json::to_vec_pretty(&result).unwrap()).unwrap();
+        result.unwrap();
+    }
+
+    #[test]
     fn missing_optional_timeout_api_does_not_block_hotspot_but_other_errors_remain_fatal() {
         use windows::{
             Win32::Foundation::{E_ACCESSDENIED, E_NOINTERFACE},
@@ -632,5 +887,28 @@ mod tests {
         assert!(restored.hotspot);
         restored.target_adapter = None;
         assert!(restored.normalize().is_err());
+    }
+
+    #[test]
+    fn sharing_recovery_requires_valid_durable_journal_and_preserves_original_binding() {
+        let json = r#"{"version":4,"profile":"upstream","hotspot":true,"idle_timeout":null,"radios":[],"firewall":false,"sharing":{"connections":[{"before":{"id":"11111111-1111-1111-1111-111111111111","role":"Private"},"after":null,"ipv4":null,"mappings":[]}]}}"#;
+        let mut state: Recovery = serde_json::from_str(json).unwrap();
+        state.normalize().unwrap();
+        assert!(state.pending());
+        let mut restored: Recovery =
+            serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        restored.normalize().unwrap();
+        assert_eq!(
+            restored.sharing.as_ref().unwrap().connections[0]
+                .before
+                .role,
+            Some(super::sharing::Role::Private)
+        );
+        restored.sharing = None;
+        assert!(restored.normalize().is_err());
+        let mut invalid: Recovery =
+            serde_json::from_str(&json.replace("11111111-1111-1111-1111-111111111111", "invalid"))
+                .unwrap();
+        assert!(invalid.normalize().is_err());
     }
 }

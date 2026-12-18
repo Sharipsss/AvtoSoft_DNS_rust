@@ -42,7 +42,7 @@ impl Status {
     }
 }
 
-fn status_channel(logger: Logger) -> (Status, Receiver<Event>) {
+pub(crate) fn status_channel(logger: Logger) -> (Status, Receiver<Event>) {
     let (events, receiver) = mpsc::channel();
     (Status { events, logger }, receiver)
 }

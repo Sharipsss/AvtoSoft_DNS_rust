@@ -453,6 +453,7 @@ pub fn run() -> eframe::Result {
         Ok(()) => logger.write("Application closed"),
         Err(error) => logger.write(&format!("GUI failed: {error}")),
     }
+    logger.flush();
     result
 }
 

@@ -1,9 +1,15 @@
 #[cfg(windows)]
+mod adapters;
+#[cfg(windows)]
 mod connections;
 #[cfg(windows)]
 mod diagnostics;
 #[cfg(windows)]
+mod ipv4_backup;
+#[cfg(windows)]
 mod selection;
+#[cfg(windows)]
+mod sharing;
 #[cfg(windows)]
 mod wifi;
 #[cfg(windows)]
